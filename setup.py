@@ -92,6 +92,7 @@ def ask_host(label, default):
 
 def update_env_values(values, filepath=None):
     """Update or append key=value pairs in the .env file."""
+    os.environ.update(values)
     if filepath is None:
         filepath = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
     if not os.path.isfile(filepath):
