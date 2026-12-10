@@ -2,6 +2,15 @@
 
 Este documento descreve passo a passo como configurar o Airflow para funcionar com os servicos do ecossistema: **udata**, **api-tabular-pt (PostgREST)**, **Hydra (PostgreSQL)** e **MongoDB**.
 
+> **Instalacao antiga (VM com docker-compose).** Os ambientes DEV/TST/PPR/PRD
+> correm agora em Kubernetes, com a imagem gerada pelo pipeline GitLab e o
+> bootstrap feito pelo `setup.py init` num initContainer. Ver o `README.md`
+> (seccoes "CI/CD e deploy" e "Em Kubernetes"). Este guia continua valido para o
+> modelo de dados, o fluxo do `metrics_etl` e a resolucao de problemas; os
+> comandos `docker exec` equivalem a `kubectl exec deploy/<deployment> -- ...`.
+> `<mongo-host>` e `<hydra-host>` sao os hosts do MongoDB e do Hydra CSV de cada
+> ambiente.
+
 ---
 
 ## Indice
@@ -84,17 +93,17 @@ Isto mapeia `host.docker.internal` para o IP do host. **Mas** se o servico no ho
 
 | Servico | IP no DAG | Acessivel? | Razao |
 |---------|-----------|------------|-------|
-| MongoDB (`27017`) | `10.55.37.143` | Sim | Bound a `0.0.0.0` |
-| PostgreSQL CSV (`5434`) | `10.55.37.145` (via Airflow Connection) | Sim | Bound a `0.0.0.0` |
-| API Metrics (`8006`) | `10.55.37.145` | Sim | Bound a `0.0.0.0` |
-| PostgREST (`8080`) | `10.55.37.145` | Sim | Bound a `0.0.0.0` |
+| MongoDB (`27017`) | `<mongo-host>` | Sim | Bound a `0.0.0.0` |
+| PostgreSQL CSV (`5434`) | `<hydra-host>` (via Airflow Connection) | Sim | Bound a `0.0.0.0` |
+| API Metrics (`8006`) | `<hydra-host>` | Sim | Bound a `0.0.0.0` |
+| PostgREST (`8080`) | `<hydra-host>` | Sim | Bound a `0.0.0.0` |
 | udata API (`7000`) | N/A | **Nao** | Bound a `127.0.0.1` |
 
 Para verificar o acesso a partir do container:
 
 ```bash
 docker exec <container> getent hosts host.docker.internal
-docker exec <container> python3 -c "from pymongo import MongoClient; print(MongoClient('10.55.37.143', 27017).list_database_names())"
+docker exec <container> python3 -c "from pymongo import MongoClient; print(MongoClient('<mongo-host>', 27017).list_database_names())"
 ```
 
 ## 4. Conexoes (Connections)
@@ -105,8 +114,8 @@ docker exec <container> python3 -c "from pymongo import MongoClient; print(Mongo
 > assim que o container arranca — o `setup.py` **ja nao** corre
 > `airflow connections import` (esse comando carregava a app inteira e era morto
 > por OOM / exit 137 em hosts apertados, ex.: PPR). Os hosts/portas vêm de
-> `HYDRA_*` e `MONGODB_*` no `.env` (estes ultimos atualizados pela topologia no
-> `setup.py`). Os comandos abaixo servem apenas para gestao/debug manual.
+> `HYDRA_*` e `MONGODB_*` no `.env` (em Kubernetes, do Vault). Os comandos abaixo
+> servem apenas para gestao/debug manual.
 
 Aceder a **Admin > Connections** no UI do Airflow (`http://localhost:18080/connection/list/`), ou usar o CLI.
 
@@ -117,7 +126,7 @@ Aceder a **Admin > Connections** no UI do Airflow (`http://localhost:18080/conne
 ```bash
 docker exec <container> airflow connections add "hydra_postgres_csv" \
   --conn-type postgres \
-  --conn-host "10.55.37.145" \
+  --conn-host "<hydra-host>" \
   --conn-port 5434 \
   --conn-login postgres \
   --conn-password postgres \
@@ -130,7 +139,7 @@ docker exec <container> airflow connections add "hydra_postgres_csv" \
 ```bash
 docker exec <container> airflow connections add "mongo_default" \
   --conn-type mongo \
-  --conn-host "10.55.37.145" \
+  --conn-host "<hydra-host>" \
   --conn-port 27017 \
   --conn-description "MongoDB udata (sem autenticacao)"
 ```
@@ -139,8 +148,8 @@ docker exec <container> airflow connections add "mongo_default" \
 
 | Conn Id | Type | Host | Port | Schema | Usado por |
 |---------|------|------|------|--------|-----------|
-| `hydra_postgres_csv` | postgres | `10.55.37.145` | `5434` | `postgres` | DAG `metrics_etl` (escrita metricas no schema `metric`) |
-| `mongo_default` | mongo | `10.55.37.145` | `27017` | — | DAG `metrics_etl` (logs) |
+| `hydra_postgres_csv` | postgres | `<hydra-host>` | `5434` | `postgres` | DAG `metrics_etl` (escrita metricas no schema `metric`) |
+| `mongo_default` | mongo | `<hydra-host>` | `27017` | — | DAG `metrics_etl` (logs) |
 
 ### Verificar todas as conexoes
 
@@ -214,7 +223,7 @@ Para gestao/debug manual (os comandos abaixo escrevem na metadata DB, que so e
 consultada se a env var correspondente nao existir):
 
 ```bash
-docker exec <container> airflow variables set METRICS_API_URL "http://10.55.37.145:8006/api"
+docker exec <container> airflow variables set METRICS_API_URL "http://<hydra-host>:8006/api"
 ```
 
 ## 7. DAG metrics_etl — Pipeline de metricas
@@ -254,12 +263,12 @@ schedule="@daily"        # diario
 ### Constantes no DAG
 
 ```python
-UDATA_MONGO_HOST = "10.55.37.143"    # IP do servidor MongoDB
+UDATA_MONGO_HOST = "<mongo-host>"    # IP do servidor MongoDB
 UDATA_MONGO_PORT = 27017
 UDATA_MONGO_DB = "udata"             # Base de dados MongoDB do udata
 METRICS_PG_CONN_ID = "hydra_postgres_csv"  # Airflow Connection ID
 METRICS_MONGO_DB = "etl_logs"    # BD para logs do ETL
-METRICS_API_URL = "http://10.55.37.145:8006/api"  # API Metrics (read)
+METRICS_API_URL = "http://<hydra-host>:8006/api"  # API Metrics (read)
 ```
 
 ### MongoHook — API correcta (v4.2.2)
@@ -335,7 +344,7 @@ O udata tem um job celery `update-metrics` (plugin `udata_metrics`) que:
 Configuracao relevante no udata (`udata.cfg` / `.env`):
 
 ```
-METRICS_API=http://10.55.37.145:8006/api
+METRICS_API=http://<hydra-host>:8006/api
 ```
 
 ### Tabelas no PostgreSQL CSV (porta 5434, schema `metric`)
@@ -424,7 +433,7 @@ Causas comuns:
 # MongoDB
 docker exec <container> python3 -c "
 from pymongo import MongoClient
-c = MongoClient('10.55.37.143', 27017)
+c = MongoClient('<mongo-host>', 27017)
 print(c.list_database_names())
 "
 
@@ -441,7 +450,7 @@ print('visits_datasets:', cur.fetchone()[0])
 # API Metrics
 docker exec <container> python3 -c "
 import requests
-r = requests.get('http://10.55.37.145:8006/api/datasets_total/data/?page_size=1')
+r = requests.get('http://<hydra-host>:8006/api/datasets_total/data/?page_size=1')
 print(r.json())
 "
 ```

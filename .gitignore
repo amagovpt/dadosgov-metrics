@@ -13,6 +13,20 @@ mise.local.toml
 node_modules/
 
 scripts/build
+
+# Dump do Matomo (dados reais, ~31 MB): nao versionar; ver scripts/matomo/
+scripts/matomo/metrics-full.sql*
+
+# Artefactos do CI (devops-python-comp) e dos testes
+.pip-cache/
+.pytest_cache/
+.ruff_cache/
+coverage-reports/
+report.xml
+.coverage
+version.txt
+lcamaca.crt
+imagem.digest
 scripts/matomo/import_matomo_metrics.egg-info
 scripts/import_matomo_metrics.egg-info
 scripts/matomo/.venv

@@ -1,0 +1,37 @@
+#
+#   MR / feature/*     -> secret detection, SAST, testes, lint
+#   develop            -> + Sonar, imagem X.Y.Z-dev, container scan, promote DEV (auto)
+#   release-X.Y.Z      -> imagens -tst / -ppr e promote TST / PPR (manual)
+#   tag X.Y.Z (sem v)  -> imagem -prd, promote PRD (manual), release notes
+#
+include:
+  - component: $CI_SERVER_HOST/DevOps-Templates/ci-cd-devops-catalog/devops-python-comp@~latest
+    inputs:
+      release-comp: "false"
+      app-folder: "."
+      coverage-folder: "coverage-reports"
+      # A imagem base de producao: os testes das DAGs precisam do Airflow e dos
+      # providers exatamente nas versoes que correm no pod.
+      python-image: "$NEXUS_REGISTRY_PULL_URL/apache/airflow:2.10.5-python3.12"
+      dependency-manager: "pip"
+      version-file: "VERSION"
+      requirements-file: "requirements-dev.txt"
+      pip-cache-folder: ".pip-cache/"
+      image-name: "dadosgov/dadosgov-metrics"
+      image-dockerfile: "docker/Dockerfile"
+      test-enabled: "true"
+      test-path: "tests/"
+      test-args: "--color=yes"
+      coverage-source: "dags"
+      sonar-enabled: "true"
+      sonar-project-key: "dadosgov-metrics"
+      sonar-project-name: "[DADOSGOV] Metrics"
+      secretdetection-enabled: "true"
+      deploy-manifest: "dadosgov-metrics-deployment"
+      deploy-repository: "dadosgov/dadosgov-deployment"
+      deploy-token: "${DADOSGOV_TOKEN}"
+      release-token: "${DADOSGOV_TOKEN}"
+      deployment-branch-dev: "DEV"
+      deployment-branch-tst: "TST"
+      deployment-branch-ppr: "PPR"
+      deployment-branch-prd: "PRD"

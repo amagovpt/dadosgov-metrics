@@ -1,0 +1,46 @@
+# VCS, IDE e CI
+.git
+.gitlab
+.vscode
+.github
+
+# Ambiente e segredos locais
+.env
+.env.*
+!.envExample
+venv/
+.venv/
+ssh/
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.pip-cache/
+
+# Artefactos do CI (devops-python-comp)
+coverage-reports/
+report.xml
+.coverage
+version.txt
+lcamaca.crt
+imagem.digest
+
+# Dados de runtime do compose local
+logs/
+pg-airflow/
+pg-worker/
+plugins/
+node_modules/
+
+# Nao necessario em runtime
+tests/
+docker-compose.yml
+requirements-dev.txt
+scripts/matomo/
+scripts/build/
+scripts/.venv/
+scripts/venv/
+config/
+*.md

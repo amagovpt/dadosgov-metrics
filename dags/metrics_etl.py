@@ -1057,6 +1057,10 @@ with DAG(
     schedule="*/15 * * * *",
     catchup=False,
     max_active_runs=1,
+    # Sem isto a DAG nasce em pausa (airflow.cfg: dags_are_paused_at_creation=True)
+    # e num ambiente novo (pod em Kubernetes) nada e agendado ate alguem a ativar
+    # na UI. O 'setup.py init' trata do caso de a DAG ja existir em pausa.
+    is_paused_upon_creation=False,
     tags=["metrics"],
     default_args={
         "retries": 3,

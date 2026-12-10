@@ -1,42 +1,103 @@
-# Infrastructure Airflow
+# dadosgov-metrics
 
-Ce repository a pour objectif de mettre en place rapidement une infrastructure Airflow permettant à chacun de tester son DAG avant mise en production.
+Airflow 2.10 (Python 3.12) com as DAGs de métricas do dados.gov.pt:
 
-L'infrastructure actuelle est basée sur du LocalExecutor (le scheduler, le webserver et worker sont hébergés sur le même container)
+- **`metrics_etl`** (a cada 15 min): lê o `metric_event` do MongoDB (udata), grava no
+  schema `metric` do Hydra CSV (PostgreSQL), refresca as materialized views e devolve
+  os totais (via metrics-api) ao udata.
+- **`maintenance`** (diária, 03:00): limpeza de task logs e da metadata do Airflow.
 
-## Installation
+Corre com LocalExecutor: scheduler e webserver no mesmo container
+(`scripts/airflow-entrypoint.sh`).
+
+## CI/CD e deploy
+
+O pipeline (`.gitlab/.gitlab-ci.yml`) usa o componente `devops-python-comp` do catálogo
+`DevOps-Templates/ci-cd-devops-catalog`, como os restantes componentes dadosgov. No
+projeto GitLab, o *CI/CD configuration file* tem de apontar para `.gitlab/.gitlab-ci.yml`.
+
+| Ref | O que corre |
+|---|---|
+| Merge request, `feature/*` | secret detection, SAST, dependency scanning, testes (`tests/`), ruff |
+| `develop` | + Sonar, imagem `X.Y.Z-dev`, container scanning, promote para **DEV** (automático) |
+| `release-X.Y.Z` | imagens `-tst` / `-ppr` e promote para **TST** / **PPR** (manual) |
+| tag `X.Y.Z` (sem `v`), em `master` | imagem `-prd`, promote para **PRD** (manual), release notes |
+
+- **Versão:** ficheiro `VERSION`. O nome da branch `release-X.Y.Z` e a tag têm de bater certo com ele.
+- **Imagem:** `docker/Dockerfile`, publicada no Nexus como `dadosgov/dadosgov-metrics:<versão>-<env>`.
+- **Deploy (GitOps):** o promote reescreve a linha da imagem em
+  `dadosgov-metrics-deployment.yaml` no repositório `dadosgov/dadosgov-deployment`
+  (branches `DEV`/`TST`/`PPR`/`PRD`) e o ArgoCD aplica.
+
+### Em Kubernetes
+
+Um único pod (`replicas: 1`, `strategy: Recreate`, para nunca haver dois schedulers):
+
+1. **initContainer** `python /opt/airflow/setup.py init`, com a mesma imagem. Valida as
+   variáveis e a conectividade, corre `airflow db migrate`, cria o admin se não existir,
+   aplica o schema `metric` (`scripts/apply_schema.py`, com as migrações pendentes) e
+   ativa as DAGs. Se falhar, o pod não arranca.
+2. **container** com scheduler + webserver (porta 8080). Os logs vão para um PVC.
+
+Configuração, sem nada no repositório:
+
+| Variável | Origem |
+|---|---|
+| `AIRFLOW__DATABASE__SQL_ALCHEMY_CONN` | montada pelo `ExternalSecret` com as credenciais de `kubernetes/dadosgov/<env>/airflowpostgresql` (já existe) |
+| `AIRFLOW_CONN_HYDRA_POSTGRES_CSV` | montada com as credenciais de `kubernetes/dadosgov/<env>/postgresql` (as do PostgREST, base `hydra_csv`) |
+| `AIRFLOW__CORE__FERNET_KEY`, `AIRFLOW__WEBSERVER__SECRET_KEY`, `AIRFLOW_ADMIN_*` | `kubernetes/dadosgov/<env>/metrics` (**a criar**) |
+| `AIRFLOW_CONN_MONGO_DEFAULT`, `AIRFLOW_VAR_METRICS_API_URL`, `AIRFLOW__CORE__EXECUTOR` | `env:` do manifest (serviços internos do cluster) |
+
+Propriedades a criar em `kubernetes/dadosgov/<env>/metrics`:
+- `AIRFLOW_FERNET_KEY` e `AIRFLOW_WEBSERVER_SECRET_KEY` (a forma de as gerar está no `.envExample`);
+- `AIRFLOW_ADMIN_MAIL`, `AIRFLOW_ADMIN_FIRSTNAME`, `AIRFLOW_ADMIN_NAME` e `AIRFLOW_ADMIN_PASSWORD`.
+
+As passwords entram nas URIs escapadas (`urlquery` no template do `ExternalSecret`).
+
+Operações num pod a correr:
 
 ```
-git clone git@github.com:etalab/data-engineering-stack.git
-cd data-engineering-stack
-
-# Create directories necessary for Airflow to work
-./1_prepareDirs.sh
-
-# Prepare .env file
-./2_prepare_env.sh
-nano .env
-# Edit POSTGRES_USER ; POSTGRES_PASSWORD ; POSTGRES_DB ; AIRFLOW_ADMIN_MAIL ; AIRFLOW_ADMIN_FIRSTNAME ; AIRFLOW_ADMIN_NAME ; AIRFLOW_ADMIN_PASSWORD
-
-# For MacOS with ARM:
-# export DOCKER_DEFAULT_PLATFORM="linux/amd64"
-
-# Launch services
-docker-compose up --build -d
-
-# After few seconds, you can connect to http://localhost:8080 with login : AIRFLOW_ADMIN_MAIL and password : AIRFLOW_ADMIN_PASSWORD
+kubectl -n dev-dadosgov-be exec deploy/dev-dadosgov-be-metrics-deployment -- python /opt/airflow/setup.py check
+kubectl -n dev-dadosgov-be exec deploy/dev-dadosgov-be-metrics-deployment -- python /opt/airflow/setup.py apply-schema --dry-run
+kubectl -n dev-dadosgov-be port-forward svc/dev-dadosgov-be-metrics-service 8080:8080   # UI
 ```
 
-## Refresh dags
+### `setup.py`
+
+Já não é o instalador interativo da VM. É o bootstrap não interativo que corre
+**dentro da imagem**:
 
 ```
-# Airflow used to have a little time before dag refreshing when dag is created. You can force refreshing with :
-./refreshBagDags.sh
+python setup.py [init]                # default: check + db migrate + admin + schema + DAGs
+python setup.py check                 # só variáveis e conectividade (Hydra, MongoDB, metrics-api)
+python setup.py apply-schema [--dry-run]
 ```
 
-## Connections
+Todos os passos são idempotentes, por isso corre a cada arranque do pod.
 
-Connections can be created manually or with python scripts `createConn.py` (using Airflow API) inside each projects. You need also to add your ssh key inside `ssh` folder of repository for the container to be able to see it in `/home/airflow/.ssh/` folder of container.
+## Desenvolvimento local
+
+```
+cp .envExample .env        # preencher (o ficheiro explica como gerar as chaves)
+docker compose up --build  # postgres + airflow-init (setup.py init) + webserver
+# UI em http://localhost:$AIRFLOW_WEBSERVER_PORT, login AIRFLOW_ADMIN_MAIL / AIRFLOW_ADMIN_PASSWORD
+```
+
+O compose monta `./dags` e `./scripts` por cima dos da imagem, para editar sem rebuild.
+
+Testes e lint, na mesma imagem que o CI usa:
+
+```
+docker run --rm -v "$PWD":/src -w /src --entrypoint bash apache/airflow:2.10.5-python3.12 \
+  -c "pip install -q -r requirements-dev.txt && python -m pytest tests/ --cov=dags && ruff check ."
+```
+
+## Scripts do Matomo (`scripts/matomo/`)
+
+São ferramentas pontuais de importação, que não entram na imagem. O dump
+`metrics-full.sql` (dados reais, ~31 MB) deixou de ser versionado. Para o usar, é
+preciso colocá-lo em `scripts/matomo/` ou passá-lo como argumento ao
+`import_matomo_metrics.py`.
 
 ## Manutenção: logs e metadata
 
@@ -74,11 +135,11 @@ avisa em vez de forçar — é o que acontece quando um único ficheiro recente 
 maior que o tecto (p. ex. `dag_processor_manager.log`, que o Airflow escreve
 continuamente).
 
-A DAG tem `is_paused_upon_creation=False` para não nascer em pausa
-(`airflow.cfg` tem `dags_are_paused_at_creation = True`), e o `setup.py` faz
-`airflow dags unpause maintenance` de forma incondicional. As duas coisas são
-necessárias: o flag cobre ambientes criados sem correr o `setup.py`, o unpause
-cobre o caso de a DAG já existir na metadata DB.
+As duas DAGs têm `is_paused_upon_creation=False` para não nascerem em pausa
+(`airflow.cfg` tem `dags_are_paused_at_creation = True`), e o `setup.py init`
+despausa-as se já existirem em pausa na metadata DB. As duas coisas são
+necessárias: o flag cobre uma metadata DB nova (as DAGs só são registadas depois
+de o scheduler arrancar), o unpause cobre o caso de a DAG já lá estar.
 
 **Nota sobre a retenção:** `find -mtime +3` só apanha ficheiros com 4 dias completos,
 por isso a retenção efetiva é ~4 dias, não 3. É normal ver ficheiros de 4 dias à
@@ -116,7 +177,8 @@ Dois detalhes que não são opcionais:
 Para correr a limpeza manualmente:
 
 ```
-docker exec airflow-<env>-<name> airflow dags trigger maintenance
+kubectl -n dev-dadosgov-be exec deploy/dev-dadosgov-be-metrics-deployment -- airflow dags trigger maintenance
+docker exec airflow-<env>-<name> airflow dags trigger maintenance   # compose local
 ```
 
 ### Janela das agregações diárias (`metrics_etl`)
@@ -201,7 +263,11 @@ resource_downloads..   306 064 -> 2
 metric.visits_datasets  962 764 linhas, intactas
 ```
 
-### Docker no host (build cache e imagens órfãs)
+### Docker no host (build cache e imagens órfãs) — só na VM antiga
+
+> Esta secção aplica-se apenas à VM com docker-compose, que vai ser desligada. Em
+> Kubernetes não há host para gerir: `scripts/docker-housekeeping.sh` e os timers
+> systemd deixam de ser precisos e podem ser removidos quando a VM for desligada.
 
 O que enche o `/var/lib/docker` não são os logs de stdout — o cap `json-file`
 dos composes funciona (90 MB em `containers/` a 2026-09-17). São o **build
@@ -239,11 +305,13 @@ ficheiros, ≈8,7 GB); está limitado a 500 MB pelo drop-in
 
 Com LocalExecutor, o scheduler e o webserver correm no mesmo container. O
 `scripts/airflow-entrypoint.sh` lança ambos em background e usa `wait -n`: se
-qualquer um terminar, o entrypoint sai com código != 0 e o `restart: on-failure`
-do compose repõe o container com os dois processos.
+qualquer um terminar, o entrypoint sai com código != 0 e o container é reposto com
+os dois processos: em Kubernetes pelo `restartPolicy: Always`, no compose local pelo
+`restart: on-failure`.
 
-O healthcheck testa as duas coisas — o PID do webserver **e** `airflow jobs check
---job-type SchedulerJob`. Antes olhava apenas para o webserver, pelo que um
-scheduler morto deixava o container `healthy`, com a UI a responder e nada a ser
-agendado (nem o ETL, nem a limpeza de logs).
-# dadosgov-metrics
+As verificações de saúde testam as duas coisas. No compose, o healthcheck vê o PID
+do webserver **e** corre `airflow jobs check --job-type SchedulerJob`. Em Kubernetes,
+a readiness faz `GET /health` e a liveness corre `airflow jobs check --local`. Antes
+olhava-se apenas para o webserver, pelo que um scheduler morto deixava o container
+`healthy`, com a UI a responder e nada a ser agendado (nem o ETL, nem a limpeza de
+logs).

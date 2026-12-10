@@ -1,21 +1,16 @@
 #!/usr/bin/env bash
-
-
-#airflow resetdb
-#airflow db init
-#airflow upgradedb
-
-# airflow db reset -y (removed to avoid confirmation prompt blocking startup)
-airflow db migrate
-airflow users create -r Admin -u "$AIRFLOW_ADMIN_MAIL" -e "$AIRFLOW_ADMIN_MAIL" -f "$AIRFLOW_ADMIN_FIRSTNAME" -l "$AIRFLOW_ADMIN_NAME" -p "$AIRFLOW_ADMIN_PASSWORD"
-# Scheduler e webserver correm ambos neste container (LocalExecutor). Antes o
-# scheduler ia para background sem supervisao e o webserver ficava em foreground:
-# se o scheduler morresse, o container continuava vivo e nada era agendado.
+# Arranque do Airflow (scheduler + webserver no mesmo container, LocalExecutor).
 #
-# Agora ambos ficam em background e o 'wait -n' devolve assim que o PRIMEIRO
-# terminar; sair com codigo != 0 faz o 'restart: on-failure' do compose repor o
-# container com os dois processos. Um 'docker stop' explicito nao dispara a
-# restart policy, por isso nao ha risco de loop no shutdown.
+# A preparacao (airflow db migrate, utilizador admin, schema 'metric' no Hydra)
+# ja nao e feita aqui: corre antes, no 'setup.py init' (initContainer em
+# Kubernetes, servico airflow-init no docker-compose). Assim uma falha de schema
+# impede o arranque em vez de deixar o Airflow a correr sem ele.
+#
+# Ambos os processos ficam em background e o 'wait -n' devolve assim que o
+# PRIMEIRO terminar; sair com codigo != 0 faz o Kubernetes (restartPolicy:
+# Always) ou o compose (restart: on-failure) repor o container com os dois. Se o
+# scheduler ficasse sem supervisao, um scheduler morto deixava o container vivo
+# com a UI a responder e nada a ser agendado.
 trap 'kill -TERM $(jobs -p) 2>/dev/null' TERM INT
 
 airflow scheduler &

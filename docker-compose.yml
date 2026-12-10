@@ -1,12 +1,44 @@
-version: "3"
+# Ambiente LOCAL de desenvolvimento. Os ambientes DEV/TST/PPR/PRD correm em
+# Kubernetes (manifest em dadosgov/dadosgov-deployment), com a imagem gerada
+# pelo pipeline GitLab; este ficheiro nao e usado la.
+#
+#   cp .envExample .env   # e preencher
+#   docker compose up --build
+#
+# O servico airflow-init faz o mesmo que o initContainer em Kubernetes
+# (python setup.py init) e o webserver so arranca se ele terminar com sucesso.
 
 # Limite de tamanho dos logs de stdout/stderr dos containers (driver json-file).
-# Evita que /var/lib/docker/containers/*/*-json.log cresça sem limite.
 x-logging: &default-logging
   driver: json-file
   options:
     max-size: "50m"
     max-file: "5"
+
+x-airflow: &airflow
+  build:
+    context: .
+    dockerfile: docker/Dockerfile
+    args:
+      NEXUS_REGISTRY_PULL_URL: ${NEXUS_REGISTRY_PULL_URL:-docker.io}
+  image: dadosgov-metrics:local
+  logging: *default-logging
+  env_file:
+    - .env
+  # NOTA: AIRFLOW__LOGGING__LOG_RETENTION_DAYS / LOG_CLEANUP_ENABLED NAO sao
+  # chaves nativas do Airflow. A retencao e feita pela DAG 'maintenance'
+  # (dags/maintenance.py, diaria as 03:00): task logs via scripts/prune-logs.sh
+  # e metadata via 'airflow db clean'.
+  volumes:
+    # DAGs e scripts montados por cima dos da imagem, para editar sem rebuild.
+    - ./dags:/opt/airflow/dags
+    - ./scripts:/opt/airflow/scripts
+    - ./logs:/opt/airflow/logs
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
+  depends_on:
+    postgres:
+      condition: service_healthy
 
 services:
   postgres:
@@ -19,48 +51,38 @@ services:
       - .env
     ports:
       - "127.0.0.1:${AIRFLOW_POSTGRES_PORT}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
     container_name: "airflow-db-${AIRFLOW_ENV_TYPE}-${AIRFLOW_ENV_NAME}"
+
+  airflow-init:
+    <<: *airflow
+    entrypoint: ["python", "/opt/airflow/setup.py", "init"]
+    restart: "no"
+    container_name: "airflow-init-${AIRFLOW_ENV_TYPE}-${AIRFLOW_ENV_NAME}"
+
   webserver:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    logging: *default-logging
+    <<: *airflow
     hostname: webserver
     restart: on-failure
     depends_on:
-      - postgres
-    command: webserver
-    env_file:
-      - .env
-    # NOTA: AIRFLOW__LOGGING__LOG_RETENTION_DAYS / LOG_CLEANUP_ENABLED NÃO são
-    # chaves nativas do Airflow (não fazem nada). A retenção real é feita pela DAG
-    # 'maintenance' (dags/maintenance.py, diária às 03:00): limpa os task logs de
-    # ./logs via scripts/prune-logs.sh e a metadata em ./pg-airflow via
-    # 'airflow db clean'. O systemd timer 'dadosgov-metrics-logclean.timer' que
-    # fazia isto no host foi removido a 2026-08-03.
-    volumes:
-      - ./dags:/opt/airflow/dags
-      - ./scripts:/opt/airflow/scripts
-      - ./logs:/opt/airflow/logs
-      - ./plugins:/opt/airflow/plugins
-      - ./requirements.txt:/opt/airflow/requirements.txt
+      postgres:
+        condition: service_healthy
+      airflow-init:
+        condition: service_completed_successfully
     ports:
       - "127.0.0.1:${AIRFLOW_WEBSERVER_PORT}:8080"
       - "127.0.0.1:${AIRFLOW_LOG_SERVER_PORT}:8793"
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-    entrypoint: ./scripts/airflow-entrypoint.sh
-    # Testa webserver E scheduler. O scheduler corre como processo em background
-    # dentro deste mesmo container (ver scripts/airflow-entrypoint.sh); quando o
-    # healthcheck só olhava para o PID do webserver, um scheduler morto deixava o
-    # container a reportar 'healthy' com a UI a responder e nada a ser agendado.
+    # Testa webserver E scheduler. O scheduler corre em background dentro deste
+    # mesmo container (ver scripts/airflow-entrypoint.sh); se o healthcheck so
+    # olhasse para o webserver, um scheduler morto deixava o container 'healthy'.
     healthcheck:
       test: ["CMD-SHELL", "[ -f /opt/airflow/airflow-webserver.pid ] && airflow jobs check --job-type SchedulerJob --hostname \"$$(hostname)\""]
       interval: 60s
       timeout: 30s
       retries: 5
-      # 'airflow jobs check' custa ~3s (carrega a config do Airflow), daí o
-      # interval de 60s em vez de 30s. O start_period substitui o antigo
-      # retries: 32, que servia só para tolerar a lentidão do arranque.
       start_period: 300s
     container_name: "airflow-${AIRFLOW_ENV_TYPE}-${AIRFLOW_ENV_NAME}"

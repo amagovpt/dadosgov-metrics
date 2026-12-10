@@ -1,42 +1,58 @@
+# Ambiente LOCAL (docker-compose.yml). Copiar para .env e preencher.
+# Em Kubernetes estas variaveis vem do Vault (kubernetes/dadosgov/<env>/metrics)
+# e do 'env:' do manifest em dadosgov/dadosgov-deployment; este ficheiro nao e usado.
+#
+# Gerar as chaves:
+#   python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+#   python -c "import secrets; print(secrets.token_urlsafe(32))"
+
+# --- So para o compose local ---------------------------------------------------
+# Dono de ./pg-airflow e ./logs no host (Linux: o resultado de 'id -u')
+AIRFLOW_UID=50000
+AIRFLOW_GID=0
+AIRFLOW_ENV_TYPE=local
+AIRFLOW_ENV_NAME=metrics
+AIRFLOW_POSTGRES_PORT=15432
+AIRFLOW_WEBSERVER_PORT=8008
+AIRFLOW_LOG_SERVER_PORT=5894
+
+# Metadata DB local (servico 'postgres' do compose)
 POSTGRES_USER=<fill here>
 POSTGRES_PASSWORD=<fill here>
 POSTGRES_DB=<fill here>
+
+# Hydra CSV (PostgreSQL com o schema 'metric') e MongoDB do udata
+HYDRA_HOST=host.docker.internal
+HYDRA_PORT=5434
+HYDRA_USER=postgres
+HYDRA_PASSWORD=<fill here>
+HYDRA_DB=postgres
+MONGODB_HOST=host.docker.internal
+MONGODB_PORT=27017
+
+# --- Lidas pelo Airflow / setup.py (as mesmas que em Kubernetes) ---------------
+AIRFLOW__CORE__EXECUTOR=LocalExecutor
+AIRFLOW__CORE__LOAD_DEFAULT_CONNECTIONS=False
+AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=postgresql+psycopg2://$POSTGRES_USER:$POSTGRES_PASSWORD@postgres:5432/$POSTGRES_DB
+AIRFLOW__CORE__FERNET_KEY=<fill here>
+AIRFLOW__WEBSERVER__SECRET_KEY=<fill here>
+AIRFLOW__WEBSERVER__BASE_URL=http://localhost:$AIRFLOW_WEBSERVER_PORT
+
 AIRFLOW_ADMIN_MAIL=<fill here>
 AIRFLOW_ADMIN_FIRSTNAME=<fill here>
 AIRFLOW_ADMIN_NAME=<fill here>
 AIRFLOW_ADMIN_PASSWORD=<fill here>
-AIRFLOW__SMTP__SMTP_HOST=mail.data.gouv.fr
-AIRFLOW_POSTGRES_PORT=15432
-AIRFLOW_WEBSERVER_PORT=8008
-AIRFLOW_LOG_SERVER_PORT=5894
-AIRFLOW__SMTP__SMTP_PORT=587
-AIRFLOW__WEBSERVER__BASE_URL=http://localhost:$AIRFLOW_WEBSERVER_PORT
-AIRFLOW__SMTP__SMTP_USER=<fill here>
-AIRFLOW__SMTP__SMTP_PASSWORD=<fill here>
-AIRFLOW__SMTP__SMTP_MAIL_FROM=<fill here>
-AIRFLOW__CORE__LOAD_DEFAULT_CONNECTIONS=False
-AIRFLOW__CORE__SQL_ALCHEMY_CONN=postgres+psycopg2://$POSTGRES_USER:$POSTGRES_PASSWORD@postgres:5432/$POSTGRES_DB
-AIRFLOW__CORE__FERNET_KEY=81HqDtbqAywKSOumSha3BhWNOdQ26slT6K0YaZeZyPs=
-AIRFLOW_CONN_METADATA_DB=postgres+psycopg2://$POSTGRES_USER:$POSTGRES_PASSWORD@postgres:5432/$POSTGRES_DB
-AIRFLOW_VAR__METADATA_DB_SCHEMA=$POSTGRES_DB
-AIRFLOW_ENV_TYPE=local
-AIRFLOW_ENV_NAME=metrics
-
-HYDRA_HOST=host.docker.internal
-HYDRA_PORT=5434
-HYDRA_USER=postgres
-HYDRA_PASSWORD=postgres
-HYDRA_DB=postgres
-
-# udata API - usar IP remoto para instalacao distribuida
-UDATA_HOST=host.docker.internal
-UDATA_PORT=7000
-
-# MongoDB - usar IP remoto para instalacao distribuida
-MONGODB_HOST=host.docker.internal
-MONGODB_PORT=27017
 
 AIRFLOW_CONN_HYDRA_POSTGRES_CSV=postgres://$HYDRA_USER:$HYDRA_PASSWORD@$HYDRA_HOST:$HYDRA_PORT/$HYDRA_DB
 AIRFLOW_CONN_MONGO_DEFAULT=mongo://$MONGODB_HOST:$MONGODB_PORT
-
 AIRFLOW_VAR_METRICS_API_URL=http://host.docker.internal:8006/api
+
+# Opcional: janela (dias) das agregacoes diarias; 0 = backfill completo
+# AIRFLOW_VAR_METRICS_DAILY_WINDOW_DAYS=14
+
+# Opcional: SMTP para alertas
+# AIRFLOW__SMTP__SMTP_HOST=
+# AIRFLOW__SMTP__SMTP_PORT=587
+# AIRFLOW__SMTP__SMTP_USER=
+# AIRFLOW__SMTP__SMTP_PASSWORD=
+# AIRFLOW__SMTP__SMTP_MAIL_FROM=

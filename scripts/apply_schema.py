@@ -2,13 +2,15 @@
 """
 Aplica o schema `metric` no Hydra CSV: create_tables.sql + migracoes pendentes.
 
-Corre DENTRO do container do Airflow (usa a connection hydra_postgres_csv):
+Corre DENTRO da imagem do Airflow (usa a connection hydra_postgres_csv):
 
-    docker exec <container-airflow> python3 /opt/airflow/scripts/apply_schema.py
-    docker exec <container-airflow> python3 /opt/airflow/scripts/apply_schema.py --dry-run
+    python /opt/airflow/scripts/apply_schema.py
+    python /opt/airflow/scripts/apply_schema.py --dry-run
 
-O setup.py chama-o no passo 4. Serve tambem para o deploy de uma migracao num
-ambiente ja instalado: pausar o metrics_etl, git pull, correr isto, despausar.
+O 'setup.py init' chama-o a cada arranque do pod (initContainer em Kubernetes,
+servico airflow-init em local). Por isso uma migracao nova chega aos ambientes
+com o deploy da imagem que a traz: nao e preciso corre-la a mao. A mao, num pod
+ja a correr: kubectl exec <pod> -- python /opt/airflow/setup.py apply-schema.
 
 Tudo numa unica transaccao, por esta ordem:
   1. create_tables.sql -- cria o que faltar (instalacao nova) e recria as
